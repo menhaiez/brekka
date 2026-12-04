@@ -22,16 +22,18 @@ Draft Fix — подготовка моделей барельефа к 3-осе
 """
 
 bl_info = {
-    "name": "Brekka 1.4.04",
+    "name": "Brekka 1.4.05",
     "author": "Yuger Team",
-    "version": (1, 4, 4),
+    "version": (1, 4, 5),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > Brekka",
-    "description": "Brekka 1.4.04 — heightfield-фаска и анализ для 3-осевой фрезеровки",
+    "description": "Brekka 1.4.05 — heightfield-фаска и анализ для 3-осевой фрезеровки",
     "category": "Mesh",
 }
 
 import math
+import os
+import tempfile
 import time
 
 import bmesh
@@ -39,8 +41,10 @@ import bpy
 import numpy as np
 from bpy.props import (
     BoolProperty,
+    CollectionProperty,
     EnumProperty,
     FloatProperty,
+    FloatVectorProperty,
     IntProperty,
     StringProperty,
 )
@@ -1180,6 +1184,7 @@ def _on_file_load(_dummy=None):
             s.backing_label_text = ""
         if abs(float(getattr(s, "backing_bottom_inset", 0.0)) - 4.0) < 1e-6:
             s.backing_bottom_inset = 8.0
+        _ensure_palette(s)
     except Exception:
         pass
 
@@ -1211,6 +1216,62 @@ def _auto_toggled(self, context):
     if _analysis_state and _analysis_visible and \
             not bpy.app.timers.is_registered(_analysis_tick):
         bpy.app.timers.register(_analysis_tick, first_interval=0.3)
+
+
+_PALETTE_PRESETS = (
+    (0.85, 0.08, 0.08, 1.0),
+    (0.08, 0.62, 0.14, 1.0),
+    (0.08, 0.25, 0.85, 1.0),
+    (0.90, 0.72, 0.05, 1.0),
+)
+
+_SWATCHES = None
+_SWATCH_CACHE = {}
+
+
+class DRAFT_PaletteColor(bpy.types.PropertyGroup):
+    color: FloatVectorProperty(
+        name="Цвет",
+        subtype='COLOR',
+        size=4,
+        min=0.0, max=1.0,
+        default=(0.85, 0.1, 0.1, 1.0),
+    )
+
+
+def _palette_key(color):
+    return tuple(round(float(c), 3) for c in color[:4])
+
+
+def _build_swatches(settings):
+    """Сгенерировать иконки-квадратики для цветов палитры (вне draw)."""
+    if _SWATCHES is None:
+        return
+    for it in settings.palette:
+        key = _palette_key(it.color)
+        if key in _SWATCH_CACHE:
+            continue
+        try:
+            img = bpy.data.images.new("brekka_swatch", 16, 16, alpha=True)
+            img.pixels = list(it.color[:4]) * (16 * 16)
+            path = os.path.join(tempfile.gettempdir(),
+                                "brekka_sw_%d.png" % len(_SWATCH_CACHE))
+            img.filepath_raw = path
+            img.file_format = 'PNG'
+            img.save()
+            bpy.data.images.remove(img)
+            prev = _SWATCHES.load(str(len(_SWATCH_CACHE)), path, 'IMAGE')
+            _SWATCH_CACHE[key] = prev.icon_id
+        except Exception:
+            pass
+
+
+def _ensure_palette(settings):
+    if len(settings.palette) == 0:
+        for c in _PALETTE_PRESETS:
+            it = settings.palette.add()
+            it.color = c
+    _build_swatches(settings)
 
 
 class DraftFixSettings(bpy.types.PropertyGroup):
@@ -1444,6 +1505,9 @@ class DraftFixSettings(bpy.types.PropertyGroup):
     show_skirt_opts: BoolProperty(name="Параметры", default=False)
     show_plate: BoolProperty(name="Параметры плиты", default=False)
     show_labels_opts: BoolProperty(name="Параметры", default=False)
+
+    # --- палитра цветов объектов (Solid / Object color) ---
+    palette: CollectionProperty(type=DRAFT_PaletteColor)
 
 
 def _settings(context):
@@ -3586,7 +3650,7 @@ class DRAFT_OT_smooth_red(Operator):
 # ===========================================================================
 
 class DRAFT_PT_panel(Panel):
-    bl_label = "Brekka 1.4.04"
+    bl_label = "Brekka 1.4.05"
     bl_idname = "DRAFT_PT_panel"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -3616,6 +3680,18 @@ class DRAFT_PT_panel(Panel):
         layout = self.layout
         layout.use_property_split = False
         layout.use_property_decorate = False
+
+        pbox = layout.box()
+        prow = pbox.row(align=True)
+        prow.label(text="Цвет")
+        for i, it in enumerate(s.palette):
+            icon = _SWATCH_CACHE.get(_palette_key(it.color))
+            if icon:
+                op = prow.operator("draft.set_color", text="", icon_value=icon)
+            else:
+                op = prow.operator("draft.set_color", text="", icon='COLOR')
+            op.index = i
+        prow.operator("draft.add_color", text="", icon='ADD')
 
         def block(prop, opt, title, icon):
             box = layout.box()
@@ -3771,13 +3847,83 @@ class DRAFT_PT_panel(Panel):
 #  6. Регистрация
 # ===========================================================================
 
+class DRAFT_OT_set_color(Operator):
+    bl_idname = "draft.set_color"
+    bl_label = "Цвет объекта"
+    bl_description = "Покрасить выделенные объекты в цвет из палитры"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    index: IntProperty(default=0)
+
+    def execute(self, context):
+        s = _settings(context)
+        if not (0 <= self.index < len(s.palette)):
+            return {'CANCELLED'}
+        col = tuple(s.palette[self.index].color)
+        objs = list(context.selected_objects)
+        if not objs and context.active_object:
+            objs = [context.active_object]
+        done = 0
+        for obj in objs:
+            try:
+                obj.color = col
+                done += 1
+            except Exception:
+                pass
+        try:
+            for area in context.screen.areas:
+                if area.type != 'VIEW_3D':
+                    continue
+                for space in area.spaces:
+                    if space.type == 'VIEW_3D':
+                        space.shading.color_type = 'OBJECT'
+        except Exception:
+            pass
+        if done:
+            self.report({'INFO'}, "Цвет назначен: %d" % done)
+        else:
+            self.report({'WARNING'}, "Выделите объекты")
+        return {'FINISHED'}
+
+
+class DRAFT_OT_add_color(Operator):
+    bl_idname = "draft.add_color"
+    bl_label = "Добавить цвет"
+    bl_description = "Добавить новый цвет в палитру"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    color: FloatVectorProperty(
+        name="Цвет",
+        subtype='COLOR',
+        size=4,
+        min=0.0, max=1.0,
+        default=(0.2, 0.5, 0.9, 1.0),
+    )
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=220)
+
+    def draw(self, context):
+        self.layout.prop(self, "color", text="")
+
+    def execute(self, context):
+        s = _settings(context)
+        it = s.palette.add()
+        it.color = self.color
+        _build_swatches(s)
+        return {'FINISHED'}
+
+
 _classes = (
+    DRAFT_PaletteColor,
     DraftFixSettings,
     DRAFT_OT_heightfield,
     DRAFT_OT_analyze,
     DRAFT_OT_analyze_hide,
     DRAFT_OT_zoom_red,
     DRAFT_OT_backing,
+    DRAFT_OT_set_color,
+    DRAFT_OT_add_color,
     DRAFT_OT_toggle,
     DRAFT_OT_label_side,
     DRAFT_OT_dimensions,
@@ -3805,12 +3951,26 @@ def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.draft_fix = bpy.props.PointerProperty(type=DraftFixSettings)
+    global _SWATCHES
+    try:
+        _SWATCHES = bpy.utils.previews.new()
+        _ensure_palette(bpy.context.scene.draft_fix)
+    except Exception:
+        pass
     if _on_file_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_file_load)
 
 
 
 def unregister():
+    global _SWATCHES
+    if _SWATCHES is not None:
+        try:
+            bpy.utils.previews.remove(_SWATCHES)
+        except Exception:
+            pass
+        _SWATCHES = None
+        _SWATCH_CACHE.clear()
     _stop_analysis_tick()
     if _on_file_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_file_load)

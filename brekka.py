@@ -22,12 +22,12 @@ Draft Fix — подготовка моделей барельефа к 3-осе
 """
 
 bl_info = {
-    "name": "Brekka 1.4.05",
+    "name": "Brekka 1.4.06",
     "author": "Yuger Team",
-    "version": (1, 4, 5),
+    "version": (1, 4, 6),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > Brekka",
-    "description": "Brekka 1.4.05 — heightfield-фаска и анализ для 3-осевой фрезеровки",
+    "description": "Brekka 1.4.06 — heightfield-фаска и анализ для 3-осевой фрезеровки",
     "category": "Mesh",
 }
 
@@ -48,7 +48,7 @@ from bpy.props import (
     IntProperty,
     StringProperty,
 )
-from bpy.types import Operator, Panel
+from bpy.types import Menu, Operator, Panel
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
@@ -2269,6 +2269,47 @@ def _pts_area(pts):
     return abs(s) * 0.5
 
 
+class DRAFT_MT_remove_color(Menu):
+    bl_idname = "DRAFT_MT_remove_color"
+    bl_label = "Удалить цвет"
+
+    def draw(self, context):
+        layout = self.layout
+        s = _settings(context)
+        if not len(s.palette):
+            layout.label(text="Палитра пуста")
+            return
+        for i, it in enumerate(s.palette):
+            icon = _SWATCH_CACHE.get(_palette_key(it.color))
+            if icon:
+                op = layout.operator("draft.remove_color",
+                                     text="Удалить цвет %d" % (i + 1),
+                                     icon_value=icon)
+            else:
+                op = layout.operator("draft.remove_color",
+                                     text="Удалить цвет %d" % (i + 1),
+                                     icon='COLOR')
+            op.index = i
+
+
+class DRAFT_OT_remove_color(Operator):
+    bl_idname = "draft.remove_color"
+    bl_label = "Удалить цвет"
+    bl_description = "Удалить цвет из палитры"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    index: IntProperty(default=-1)
+
+    def execute(self, context):
+        s = _settings(context)
+        n = len(s.palette)
+        if n == 0:
+            return {'CANCELLED'}
+        i = self.index if 0 <= self.index < n else n - 1
+        s.palette.remove(i)
+        return {'FINISHED'}
+
+
 class DRAFT_OT_toggle(Operator):
     bl_idname = "draft.toggle"
     bl_label = "Настройки блока"
@@ -3650,7 +3691,7 @@ class DRAFT_OT_smooth_red(Operator):
 # ===========================================================================
 
 class DRAFT_PT_panel(Panel):
-    bl_label = "Brekka 1.4.05"
+    bl_label = "Brekka 1.4.06"
     bl_idname = "DRAFT_PT_panel"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -3680,18 +3721,6 @@ class DRAFT_PT_panel(Panel):
         layout = self.layout
         layout.use_property_split = False
         layout.use_property_decorate = False
-
-        pbox = layout.box()
-        prow = pbox.row(align=True)
-        prow.label(text="Цвет")
-        for i, it in enumerate(s.palette):
-            icon = _SWATCH_CACHE.get(_palette_key(it.color))
-            if icon:
-                op = prow.operator("draft.set_color", text="", icon_value=icon)
-            else:
-                op = prow.operator("draft.set_color", text="", icon='COLOR')
-            op.index = i
-        prow.operator("draft.add_color", text="", icon='ADD')
 
         def block(prop, opt, title, icon):
             box = layout.box()
@@ -3829,8 +3858,8 @@ class DRAFT_PT_panel(Panel):
                          icon='MOD_SOLIDIFY')
 
         # --- 5. Надписи ---
-        box = block("show_labels", "show_labels_opts", "5. Гравировка",
-                    'OUTLINER_OB_FONT')
+        box = block("show_labels", "show_labels_opts", "5. Прочее",
+                    'TOOL_SETTINGS')
         if s.show_labels:
             if s.show_labels_opts:
                 box.prop(s, "dim_text_size")
@@ -3841,6 +3870,20 @@ class DRAFT_PT_panel(Panel):
             row = box.row()
             row.operator("draft.engrave", text="Гравировать",
                          icon='FONT_DATA')
+            box.separator()
+            box.label(text="Цвет объектов")
+            row = box.row(align=True)
+            for i, it in enumerate(s.palette):
+                icon = _SWATCH_CACHE.get(_palette_key(it.color))
+                if icon:
+                    op = row.operator("draft.set_color", text="",
+                                      icon_value=icon)
+                else:
+                    op = row.operator("draft.set_color", text="",
+                                      icon='COLOR')
+                op.index = i
+            row.operator("draft.add_color", text="", icon='ADD')
+            row.menu("DRAFT_MT_remove_color", text="", icon='REMOVE')
 
 
 # ===========================================================================
@@ -3924,6 +3967,8 @@ _classes = (
     DRAFT_OT_backing,
     DRAFT_OT_set_color,
     DRAFT_OT_add_color,
+    DRAFT_OT_remove_color,
+    DRAFT_MT_remove_color,
     DRAFT_OT_toggle,
     DRAFT_OT_label_side,
     DRAFT_OT_dimensions,
